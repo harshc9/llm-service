@@ -83,8 +83,27 @@
                     <div class="space-y-4">
                         <input id="testToken" type="text" placeholder="Bearer Token" class="w-full bg-gray-700 border border-gray-600 rounded p-2 text-white text-xs">
                         <textarea id="testPrompt" rows="2" placeholder="Ask something..." class="w-full bg-gray-700 border border-gray-600 rounded p-2 text-white"></textarea>
-                        <button id="testBtn" onclick="testGenerate()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Run Test</button>
+                        <button id="testBtn" onclick="testGenerate()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded">Run REST Test</button>
                         <pre id="testRes" class="bg-gray-900 p-3 rounded text-xs text-green-400 overflow-x-auto min-h-[50px]"></pre>
+                    </div>
+                </div>
+
+                <div class="bg-gray-800 p-6 rounded-xl border border-gray-700">
+                    <h3 class="text-xl font-semibold mb-4">Live API Test (WebSocket)</h3>
+                    <div class="space-y-4">
+                        <div class="flex gap-2">
+                            <select id="wsModality" class="bg-gray-700 border border-gray-600 rounded p-2 text-white text-sm">
+                                <option value="text">Text Response</option>
+                                <option value="audio">Audio Response</option>
+                            </select>
+                            <button id="wsConnectBtn" onclick="connectLive()" class="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded">Connect</button>
+                            <button id="wsDisconnectBtn" onclick="disconnectLive()" class="bg-red-600 hover:bg-red-700 px-4 py-2 rounded hidden">Disconnect</button>
+                        </div>
+                        <div class="flex gap-2">
+                            <input id="wsMessage" type="text" placeholder="Type a message..." class="w-full bg-gray-700 border border-gray-600 rounded p-2 text-white" disabled>
+                            <button id="wsSendBtn" onclick="sendLiveMessage()" class="bg-gray-700 hover:bg-gray-600 px-4 py-2 rounded" disabled>Send</button>
+                        </div>
+                        <div id="wsLog" class="bg-gray-900 p-3 rounded text-xs text-gray-300 overflow-y-auto h-40 space-y-1"></div>
                     </div>
                 </div>
             </div>
@@ -92,6 +111,8 @@
     </div>
 
     <script>
+        // ... existing stats and REST code ...
+
         async function fetchStats() {
             try {
                 const res = await fetch('/v1/admin/stats');
@@ -214,8 +235,168 @@
                 resArea.innerText = 'Error: ' + err.message;
             } finally {
                 btn.disabled = false;
-                btn.innerText = 'Run Test';
+                btn.innerText = 'Run REST Test';
             }
+        }
+
+        let ws = null;
+        let audioCtx = null;
+        let nextStartTime = 0;
+
+        function logWsMessage(msg, isError = false) {
+            const logDiv = document.getElementById('wsLog');
+            const entry = document.createElement('div');
+            entry.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+            if (isError) entry.className = 'text-red-400';
+            logDiv.appendChild(entry);
+            logDiv.scrollTop = logDiv.scrollHeight;
+        }
+
+        function playAudioFromBase64(base64Str) {
+            if (!audioCtx) return;
+            try {
+                // Decode base64 to Int16Array (Gemini outputs 24kHz PCM 16-bit by default)
+                const binaryString = window.atob(base64Str);
+                const len = binaryString.length;
+                const bytes = new Uint8Array(len);
+                for (let i = 0; i < len; i++) {
+                    bytes[i] = binaryString.charCodeAt(i);
+                }
+                const int16Array = new Int16Array(bytes.buffer);
+                
+                // Convert to Float32 for Web Audio API
+                const float32Array = new Float32Array(int16Array.length);
+                for (let i = 0; i < int16Array.length; i++) {
+                    float32Array[i] = int16Array[i] / 32768.0;
+                }
+
+                // Create buffer
+                const buffer = audioCtx.createBuffer(1, float32Array.length, 24000);
+                buffer.getChannelData(0).set(float32Array);
+
+                const source = audioCtx.createBufferSource();
+                source.buffer = buffer;
+                source.connect(audioCtx.destination);
+                
+                const currentTime = audioCtx.currentTime;
+                if (nextStartTime < currentTime) {
+                    nextStartTime = currentTime;
+                }
+                source.start(nextStartTime);
+                nextStartTime += buffer.duration;
+            } catch (e) {
+                console.error("Audio playback error:", e);
+            }
+        }
+
+        function connectLive() {
+            const token = document.getElementById('testToken').value;
+            if (!token) {
+                alert("Please register a client and get a Bearer token first.");
+                return;
+            }
+
+            if (ws) {
+                ws.close();
+            }
+
+            const modality = document.getElementById('wsModality').value;
+            if (modality === 'audio') {
+                if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({sampleRate: 24000});
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+                nextStartTime = audioCtx.currentTime;
+            }
+
+            const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+            const wsUrl = `${protocol}//${window.location.host}/v1/live?token=${encodeURIComponent(token)}&modality=${modality}`;
+            logWsMessage('Connecting to ' + wsUrl + '...');
+            
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = () => {
+                logWsMessage(`Connected to Gemini Live API (${modality.toUpperCase()} mode)`);
+                document.getElementById('wsConnectBtn').classList.add('hidden');
+                document.getElementById('wsDisconnectBtn').classList.remove('hidden');
+                document.getElementById('wsMessage').disabled = false;
+                document.getElementById('wsSendBtn').disabled = false;
+            };
+
+            ws.onmessage = async (event) => {
+                let data = event.data;
+                if (data instanceof Blob) {
+                    data = await data.text();
+                }
+                
+                try {
+                    const jsonObj = JSON.parse(data);
+                    
+                    // Extract and print text if present
+                    let textResp = "";
+                    if (jsonObj.serverContent && jsonObj.serverContent.modelTurn && jsonObj.serverContent.modelTurn.parts) {
+                        for (const part of jsonObj.serverContent.modelTurn.parts) {
+                            if (part.text) {
+                                textResp += part.text;
+                            }
+                            if (part.inlineData && part.inlineData.mimeType.startsWith("audio/")) {
+                                playAudioFromBase64(part.inlineData.data);
+                                textResp += "[Audio chunk received and playing...]";
+                            }
+                        }
+                    }
+
+                    if (textResp) {
+                        logWsMessage('Gemini: ' + textResp);
+                    } else if (jsonObj.setupComplete) {
+                        logWsMessage('Setup complete. Ready to chat.');
+                    } else {
+                        // fallback for other messages
+                        logWsMessage('Received: \n' + JSON.stringify(jsonObj, null, 2));
+                    }
+                } catch (e) {
+                    logWsMessage('Received: ' + data);
+                }
+            };
+
+            ws.onerror = (error) => {
+                logWsMessage('WebSocket Error. See console for details.', true);
+                console.error(error);
+            };
+
+            ws.onclose = (event) => {
+                logWsMessage(`Disconnected (Code: ${event.code})`, event.code !== 1000);
+                document.getElementById('wsConnectBtn').classList.remove('hidden');
+                document.getElementById('wsDisconnectBtn').classList.add('hidden');
+                document.getElementById('wsMessage').disabled = true;
+                document.getElementById('wsSendBtn').disabled = true;
+                ws = null;
+            };
+        }
+
+        function disconnectLive() {
+            if (ws) {
+                ws.close();
+            }
+        }
+
+        function sendLiveMessage() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            const input = document.getElementById('wsMessage');
+            const msg = input.value;
+            if (!msg) return;
+
+            const payload = JSON.stringify({
+                clientContent: {
+                    turns: [{
+                        role: "user",
+                        parts: [{ text: msg }]
+                    }],
+                    turnComplete: true
+                }
+            });
+
+            ws.send(payload);
+            logWsMessage('You: ' + msg);
+            input.value = '';
         }
 
         fetchStats();

@@ -92,7 +92,7 @@ func main() {
 	// Handlers
 	adminHandler := transport_http.NewAdminHandler(syncService, statsService, keyRepo, clientRepo, cfg.AESMasterKey)
 	genHandler := transport_http.NewGenerationHandler(genService)
-	liveHandler := transport_ws.NewLiveHandler(routingEngine, cfg.AESMasterKey)
+	liveHandler := transport_ws.NewLiveHandler(routingEngine, usageService, quotaMgr, cfg.AESMasterKey)
 
 	e := echo.New()
 	e.Use(middleware.Logger())
@@ -148,7 +148,7 @@ func seedDefaultPolicies(repo routing.PolicyRepository) {
 		},
 		{
 			Feature: "live",
-			Models:  []string{"models/gemini-3.1-flash-live-preview", "models/gemini-2.5-flash-native-audio-preview-12-2025"},
+			Models:  []string{"models/gemini-2.5-flash-native-audio-preview-12-2025", "models/gemini-3.1-flash-live-preview"},
 		},
 		{
 			Feature: "embeddings",

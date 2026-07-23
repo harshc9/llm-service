@@ -62,6 +62,8 @@ func (s *SyncService) SyncModels(ctx context.Context) error {
 		for _, method := range m.SupportedGenerationMethods {
 			if method == "embedContent" {
 				capability = "embeddings"
+			} else if method == "bidiGenerateContent" {
+				capability = "live"
 			}
 		}
 
